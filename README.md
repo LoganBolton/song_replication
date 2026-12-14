@@ -4,6 +4,8 @@ Recreates *Levels* from oscillators and filtered noise. The [optimizer](levels/r
 
 [Listen to the hook](docs/hook.mp3) · [MIDI](levels/Levels-Notes.mid) · [Arrangement](full/song.py)
 
+![Lead oscillators, layered waveforms and gain controls](docs/walkthrough.jpg)
+
 ```sh
 python -m pip install numpy scipy
 python run.py hook  # levels/Levels-Hook.wav
