@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Levels · A/B player</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101114;color:#f3f4f6;font:16px system-ui,sans-serif}
+main{width:min(930px,94%);margin:clamp(18px,6vh,80px) auto}header,section,.row,.transport{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin:0 0 26px}h1{font-size:clamp(40px,7vw,72px);letter-spacing:-.06em;margin:0;line-height:1.04}
+small,time,.status{font:13px ui-monospace,monospace;letter-spacing:.03em}small,p,.status{color:#aaaeb9}header small{display:block;margin-top:10px}
+button,label{font:inherit;color:inherit;background:#212329;border:1px solid #34373e;border-radius:10px;padding:11px 16px;cursor:pointer;touch-action:manipulation}
+button:hover,label:hover{filter:brightness(1.18)}button:disabled{opacity:.42;cursor:default}
+button:focus-visible,input:focus-visible,label:focus-within{outline:2px solid white;outline-offset:3px}
+section{align-items:stretch}.deck{flex:1;min-width:0;text-align:left;padding:clamp(10px,2vw,22px);border:1px solid #373940;background:#191b20;border-radius:17px;transition:background .12s}
+#a{--ink:#70ecd1;--fill:#142b28}#b{--ink:#ffbf76;--fill:#33291f}
+.deck[aria-pressed=true]{border-color:var(--ink);background:var(--fill)}
+.letter{font:700 19px monospace;border-radius:8px;color:#111;background:var(--ink);padding:6px 10px}
+.deck b{display:block;font-size:clamp(17px,3.4vw,28px);letter-spacing:-.04em;margin:16px 0 6px}
+.deck small{font-size:12px}.deck .state{font-size:11px;letter-spacing:.09em;font-weight:700;color:var(--ink);visibility:hidden}.deck[aria-pressed=true] .state{visibility:visible}
+canvas{display:block;width:100%;height:108px;margin-top:14px}.transport{margin:23px 0 9px}.transport button{white-space:nowrap}
+#play{background:#f3f4f6;color:#111;min-width:100px;font-weight:650}#seek{display:block;width:100%;margin:0;accent-color:white;cursor:pointer;height:26px}
+nav{display:flex;gap:7px;flex-wrap:wrap;margin:17px 0 22px}nav button{font-size:14px;padding:9px 13px;border-radius:25px}
+[aria-pressed=true]:not(.deck){border-color:#e5e7eb;background:#383b42}
+footer{border-top:1px solid #34373e;padding-top:15px;line-height:1.5}p{margin:5px 0 13px;font-size:14px}
+label{display:inline-block;font-size:14px}input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+#offset{margin-left:10px;width:86px;color:white;background:#222;border:1px solid #555;border-radius:6px;padding:8px}
+#msg{line-height:1.5;min-height:23px}#loop{font-size:14px}#time{font-variant-numeric:tabular-nums}
+@media(max-width:580px){section{gap:8px}.deck small{font-size:10px}canvas{height:84px}.deck .state{font-size:9px}.letter{font-size:15px}.transport{gap:7px}#play{min-width:68px}#loop,#play{padding:10px;font-size:13px}time{font-size:12px}header>small{display:none}.deck b{min-height:40px}nav button{font-size:12px}}
+</style></head>
+<body><main>
+<header><div><h1>Levels</h1><small>Avicii &nbsp; / &nbsp; 126 BPM</small></div><small>A / B &nbsp; LISTENING ROOM</small></header>
+<section>
+<button class="deck" id="a" aria-pressed="true"><span class="row"><span class="letter">A</span><span class="state">SELECTED</span></span><b id="aTitle">Original</b><small id="aDesc">Aligned previews</small><canvas></canvas></button>
+<button class="deck" id="b" aria-pressed="false"><span class="row"><span class="letter">B</span><span class="state">SELECTED</span></span><b>Reconstruction</b><small>Python synth</small><canvas></canvas></button>
+</section>
+<div class="transport"><button id="play">Play</button><time id="time">0:00 / 3:20</time><button id="loop" aria-pressed="false">Loop 4 bars</button></div>
+<input id="seek" aria-label="Playback position" type="range" min="0" max="199.907" step="0.01" value="0">
+<nav aria-label="Song sections"></nav>
+<div class="status" id="msg" role="status">Press Play, then click either waveform to switch.</div>
+<footer><p id="info">A combines the radio and extended previews through 2:36. The arrangement changes at 1:54. The last 44 seconds play on B alone.</p>
+<p>Use A and B to switch, Space to pause, and the arrow keys to skip four seconds.</p>
+<label>Load your own radio edit<input type="file" accept="audio/*" id="file"></label>
+<span id="adjust" hidden><input type="number" id="offset" min="-20" max="20" value="0" step="0.01" aria-label="Reference offset in seconds"> s offset</span>
+</footer>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+const decks=[byId('a'),byId('b')],play=byId('play'),seek=byId('seek'),loop=byId('loop'),msg=byId('msg');
+const duration=199.907, bar=240/126;
+const sections=[['Intro',0],['Hook',4],['Drop',12],['Break',20],['Drop II',28],['Vocal',44],['Strings',60],['Build',76],['Final drop',84],['Outro',100]];
+const data=DATA;
+const wave=WAVE;
+let ctx,buffers,loading,active=0,running=false,position=0,started=0,voices=[],loopStart=null,limit=82*bar,local=false,offset=0;
+function available(t){return t+offset>=0 && t<limit}
+function clock(){return running?position+Math.max(0,ctx.currentTime-started):position}
+function stamp(t){return Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')}
+function state(t){
+  decks[0].disabled=!available(t);
+  decks.forEach((deck,k)=>deck.setAttribute('aria-pressed',String(active===k)));
+  play.textContent=running?'Pause':'Play';
+  loop.setAttribute('aria-pressed',String(loopStart!==null));
+  if(!available(t))msg.textContent='B only here. Choose an earlier section or load the full radio edit.';
+  else msg.textContent=(running?'Playing ':'Selected ')+(active===0?'A · '+(local?'Your file':'Original'):'B · Reconstruction')+'   /   '+sections.filter(s=>s[1]*bar<=t).at(-1)[0];
+}
+function switchTo(k){
+  if(k===0&&!available(clock()))return;
+  active=k;
+  for(const v of voices){
+    const now=ctx.currentTime;
+    v.g.gain.cancelScheduledValues(now);
+    v.g.gain.setTargetAtTime(Number(v.k===k),now,.003);
+  }
+  state(clock());
+}
+function halt(){
+  if(running)position=Math.min(duration,clock());
+  running=false;
+  for(const v of voices){v.s.stop();v.s.disconnect();v.g.disconnect()}
+  voices=[];
+}
+function start(){
+  if(position>=duration-.005)position=0;
+  if(!available(position))active=1;
+  started=ctx.currentTime+.025;
+  buffers.forEach((buffer,k)=>{
+    let t=position+(k===0?offset:0);
+    if(t>=buffer.duration)return;
+    const s=ctx.createBufferSource(),g=ctx.createGain();
+    s.buffer=buffer;g.gain.value=Number(k===active);
+    s.connect(g);g.connect(ctx.destination);
+    s.start(started+Math.max(0,-t),Math.max(0,t));
+    voices.push({s,g,k});
+  });
+  running=true;state(position);
+}
+function decode(str){
+  const raw=atob(str),bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  return ctx.decodeAudioData(bytes.buffer);
+}
+async function ready(){
+  ctx??=new AudioContext({sampleRate:44100});
+  await ctx.resume();
+  if(!buffers){
+    msg.textContent='Preparing both tracks…';
+    loading??=Promise.all(data.map(decode));
+    buffers=await loading;
+    data.length=0;
+    limit=Math.min(limit,buffers[0].duration);
+  }
+}
+async function toggle(){
+  if(play.disabled)return;
+  if(running){halt();state(position);return}
+  play.disabled=true;
+  try{await ready();start()}catch(err){msg.textContent='Open this downloaded HTML file in Chrome or Safari to enable playback. '+err.message;loading=null}
+  finally{play.disabled=false}
+}
+function jump(t,reset=true){
+  const was=running;halt();position=Math.max(0,Math.min(duration,t));
+  if(reset&&loopStart!==null)loopStart=Math.min(duration-4*bar,Math.floor(position/bar)*bar);
+  if(!available(position))active=1;
+  if(was)start();
+  state(position);paint(position);
+}
+function paint(t){
+  seek.value=t;byId('time').textContent=stamp(t)+' / 3:20';
+  decks.forEach((deck,k)=>{
+    const canvas=deck.querySelector('canvas'),width=Math.round(canvas.clientWidth*2),height=Math.round(canvas.clientHeight*2);
+    if(!width||!height)return;
+    if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height}
+    const c=canvas.getContext('2d');c.clearRect(0,0,width,height);
+    const color=k?'#ffbf76':'#70ecd1';
+    if(loopStart!==null){c.fillStyle='#ffffff14';c.fillRect(width*loopStart/duration,0,width*4*bar/duration,height)}
+    for(let x=0;x<width;x+=5){
+      const sec=x/width*duration,valid=k||available(sec);
+      const pos=Math.floor((sec+(k?0:offset))*42);
+      let v=0;
+      for(let i=0;i<Math.ceil(5/width*duration*42);i++)v=Math.max(v,wave[k][pos+i]||0);
+      const h=valid?Math.min(height-10,Math.max(3,v*height/59)):3;
+      c.globalAlpha=valid?(sec<t?.95:.47):.17;c.fillStyle=color;
+      c.fillRect(x,(height-h)/2,3,h);
+    }
+    c.globalAlpha=1;c.fillStyle='white';c.fillRect(Math.min(width-3,t/duration*width),0,3,height);
+  });
+}
+function tick(){
+  if(running){
+    let t=clock();
+    if(loopStart!==null&&t>=loopStart+4*bar){jump(loopStart,false);t=position}
+    else if(t>=duration){halt();position=0;state(0);t=0}
+    if(!available(t)&&active===0)switchTo(1);
+    state(t);paint(t);
+  }
+}
+decks.forEach((d,k)=>d.onclick=()=>switchTo(k));
+play.onclick=toggle;
+seek.oninput=()=>jump(Number(seek.value));
+loop.onclick=()=>{loopStart=loopStart===null?Math.min(duration-4*bar,Math.floor(clock()/bar)*bar):null;state(clock());paint(clock())};
+for(const [label,i] of sections){
+  const btn=document.createElement('button');btn.textContent=label;btn.onclick=()=>jump(i*bar);document.querySelector('nav').append(btn);
+}
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT'&&e.target!==seek||e.altKey||e.metaKey||e.ctrlKey)return;
+  const key=e.key.toLowerCase();
+  if(key==='a'||key==='b')switchTo(Number(key==='b'));
+  else if(key===' '){if(!e.repeat)toggle()}
+  else if(key==='arrowright'||key==='arrowleft')jump(clock()+(key==='arrowright'?4:-4));
+  else return;
+  e.preventDefault();
+});
+byId('file').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;
+  try{
+    await ready();msg.textContent='Reading local audio…';
+    const buffer=await ctx.decodeAudioData(await file.arrayBuffer());
+    const samples=buffer.getChannelData(0),block=Math.round(buffer.sampleRate/42);
+    const peaks=[];
+    for(let i=0;i<samples.length;i+=block){
+      let energy=0;for(let j=i;j<Math.min(samples.length,i+block);j++)energy+=samples[j]**2;
+      peaks.push(Math.round(Math.sqrt(energy/block)*100));
+    }
+    halt();wave[0]=peaks;buffers[0]=buffer;local=true;offset=0;limit=buffer.duration;
+    byId('adjust').hidden=false;byId('offset').value=0;byId('aTitle').textContent='Your file';
+    byId('aDesc').textContent=stamp(limit)+' · Local audio';
+    byId('info').textContent='Positive offset skips extra silence at the start of A. Your file stays on this device.';
+    jump(position);switchTo(0);
+  }catch(err){msg.textContent='Could not read that audio file. Try MP3 or WAV.'}
+};
+byId('offset').onchange=e=>{offset=Math.max(-20,Math.min(20,Number(e.target.value)||0));limit=buffers[0].duration-offset;jump(clock())};
+window.addEventListener('resize',()=>paint(clock()));paint(0);setInterval(tick,32);
+</script></body></html>
